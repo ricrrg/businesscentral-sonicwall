@@ -1,0 +1,111 @@
+name: Actualizar IPs Business Central
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '20 7 * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Descargar y procesar rangos Microsoft
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          import ipaddress
+          import urllib.request
+          from pathlib import Path
+
+          pagina = (
+              "https://www.microsoft.com/en-us/download/"
+              "details.aspx?id=56519"
+          )
+
+          req = urllib.request.Request(
+              pagina,
+              headers={"User-Agent": "Mozilla/5.0"}
+          )
+
+          with urllib.request.urlopen(req, timeout=60) as r:
+              html = r.read().decode("utf-8", errors="replace")
+
+          enlaces = re.findall(
+              r'https?[^"<> ]+ServiceTags_Public_\d{8}\.json',
+              html
+          )
+
+          enlaces = [
+              x.replace("&amp;", "&").replace("\\u0026", "&")
+              for x in enlaces
+          ]
+
+          if not enlaces:
+              raise RuntimeError(
+                  "No se ha encontrado el JSON oficial de Microsoft"
+              )
+
+          url = sorted(set(enlaces))[-1]
+
+          with urllib.request.urlopen(url, timeout=90) as r:
+              datos = json.load(r)
+
+          prefijos = set()
+
+          for entrada in datos.get("values", []):
+              if entrada.get("name") == "Dynamics365BusinessCentral":
+                  for direccion in entrada["properties"]["addressPrefixes"]:
+                      red = ipaddress.ip_network(
+                          direccion, strict=False
+                      )
+                      if red.version == 4 and red.is_global:
+                          prefijos.add(red)
+
+          if not prefijos:
+              raise RuntimeError(
+                  "No se han encontrado rangos IPv4 válidos"
+              )
+
+          redes = sorted(
+              prefijos,
+              key=lambda x: (int(x.network_address), x.prefixlen)
+          )
+
+          Path("public").mkdir(exist_ok=True)
+
+          Path("public/BusinessCentral_IPs.txt").write_text(
+              "\n".join(str(red) for red in redes) + "\n",
+              encoding="utf-8"
+          )
+
+          print(f"Archivo generado: {len(redes)} redes IPv4")
+          print(f"Fuente: {url}")
+          PY
+
+      - name: Configurar GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Subir archivo a Pages
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+
+      - name: Publicar archivo
+        id: deployment
+        uses: actions/deploy-pages@v4
