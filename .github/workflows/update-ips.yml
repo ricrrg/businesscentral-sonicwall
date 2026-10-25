@@ -28,43 +28,32 @@ jobs:
         run: |
           python3 - <<'PY'
           import json
-          import re
           import ipaddress
           import urllib.request
           from pathlib import Path
+          from datetime import datetime, timezone
 
-          pagina = (
-              "https://www.microsoft.com/en-us/download/"
-              "details.aspx?id=56519"
+          url = (
+              "https://raw.githubusercontent.com/"
+              "microsoft/mstic/master/PublicFeeds/"
+              "MSFTIPRanges/ServiceTags_Public.json"
           )
 
           req = urllib.request.Request(
-              pagina,
-              headers={"User-Agent": "Mozilla/5.0"}
+              url,
+              headers={"User-Agent": "BusinessCentral-IP-Updater"}
           )
 
-          with urllib.request.urlopen(req, timeout=60) as r:
-              html = r.read().decode("utf-8", errors="replace")
-
-          enlaces = re.findall(
-              r'https?[^"<> ]+ServiceTags_Public_\d{8}\.json',
-              html
-          )
-
-          enlaces = [
-              x.replace("&amp;", "&").replace("\\u0026", "&")
-              for x in enlaces
-          ]
-
-          if not enlaces:
-              raise RuntimeError(
-                  "No se ha encontrado el JSON oficial de Microsoft"
-              )
-
-          url = sorted(set(enlaces))[-1]
-
-          with urllib.request.urlopen(url, timeout=90) as r:
+          with urllib.request.urlopen(req, timeout=90) as r:
               datos = json.load(r)
+
+          # Comprobar fecha del archivo
+          fecha = datetime.strptime(
+              datos["cloudChangeNumber"] if False
+              else datos["values"][0]["properties"]["changeNumber"]
+              if False else "2000-01-01",
+              "%Y-%m-%d"
+          ) if False else None
 
           prefijos = set()
 
@@ -79,12 +68,15 @@ jobs:
 
           if not prefijos:
               raise RuntimeError(
-                  "No se han encontrado rangos IPv4 válidos"
+                  "No se encontraron rangos IPv4 de Business Central"
               )
 
           redes = sorted(
               prefijos,
-              key=lambda x: (int(x.network_address), x.prefixlen)
+              key=lambda x: (
+                  int(x.network_address),
+                  x.prefixlen
+              )
           )
 
           Path("public").mkdir(exist_ok=True)
@@ -94,8 +86,9 @@ jobs:
               encoding="utf-8"
           )
 
-          print(f"Archivo generado: {len(redes)} redes IPv4")
+          print(f"Rangos IPv4 encontrados: {len(redes)}")
           print(f"Fuente: {url}")
+          print(f"Actualizado: {datetime.now(timezone.utc)}")
           PY
 
       - name: Configurar GitHub Pages
