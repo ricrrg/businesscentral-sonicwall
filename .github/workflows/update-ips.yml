@@ -1,6 +1,6 @@
 name: Actualizar IPs Business Central
 
-on:
+"on":
   workflow_dispatch:
   schedule:
     - cron: '20 7 * * *'
@@ -17,88 +17,82 @@ concurrency:
 jobs:
   actualizar:
     runs-on: ubuntu-latest
-
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
+    outputs:
+      resumen: ${{ steps.lista.outputs.resumen }}
     steps:
       - name: Descargar y procesar rangos Microsoft
+        id: lista
         shell: bash
         run: |
           python3 - <<'PY'
-          import json
-          import ipaddress
-          import urllib.request
+          import hashlib, ipaddress, json, os, urllib.request
           from pathlib import Path
           from datetime import datetime, timezone
 
-          url = (
-              "https://raw.githubusercontent.com/"
-              "microsoft/mstic/master/PublicFeeds/"
-              "MSFTIPRanges/ServiceTags_Public.json"
-          )
-
-          req = urllib.request.Request(
-              url,
-              headers={"User-Agent": "BusinessCentral-IP-Updater"}
-          )
-
+          url = "https://raw.githubusercontent.com/microsoft/mstic/master/PublicFeeds/MSFTIPRanges/ServiceTags_Public.json"
+          req = urllib.request.Request(url, headers={"User-Agent": "BusinessCentral-IP-Updater"})
           with urllib.request.urlopen(req, timeout=90) as r:
               datos = json.load(r)
 
-          # Comprobar fecha del archivo
-          fecha = datetime.strptime(
-              datos["cloudChangeNumber"] if False
-              else datos["values"][0]["properties"]["changeNumber"]
-              if False else "2000-01-01",
-              "%Y-%m-%d"
-          ) if False else None
-
           prefijos = set()
-
           for entrada in datos.get("values", []):
               if entrada.get("name") == "Dynamics365BusinessCentral":
                   for direccion in entrada["properties"]["addressPrefixes"]:
-                      red = ipaddress.ip_network(
-                          direccion, strict=False
-                      )
+                      red = ipaddress.ip_network(direccion, strict=False)
                       if red.version == 4 and red.is_global:
                           prefijos.add(red)
 
           if not prefijos:
-              raise RuntimeError(
-                  "No se encontraron rangos IPv4 de Business Central"
-              )
+              raise RuntimeError("No se encontraron rangos IPv4 de Business Central")
 
-          redes = sorted(
-              prefijos,
-              key=lambda x: (
-                  int(x.network_address),
-                  x.prefixlen
-              )
-          )
-
+          redes = sorted(prefijos, key=lambda x: (int(x.network_address), x.prefixlen))
+          contenido = "".join(f"{red}\n" for red in redes).encode("ascii")
           Path("public").mkdir(exist_ok=True)
-
-          Path("public/BusinessCentral_IPs.txt").write_text(
-              "\n".join(str(red) for red in redes) + "\n",
-              encoding="utf-8"
-          )
-
-          print(f"Rangos IPv4 encontrados: {len(redes)}")
-          print(f"Fuente: {url}")
-          print(f"Actualizado: {datetime.now(timezone.utc)}")
+          Path("public/BusinessCentral_IPs.txt").write_bytes(contenido)
+          fecha = datetime.now(timezone.utc).date()
+          resumen = f"{fecha} UTC | {len(redes)} rangos IPv4 | SHA256 {hashlib.sha256(contenido).hexdigest()}"
+          print(resumen, url)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as salida:
+              print(f"resumen={resumen}", file=salida)
           PY
 
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5
-
       - name: Subir archivo a Pages
         uses: actions/upload-pages-artifact@v4
         with:
           path: public
-
       - name: Publicar archivo
         id: deployment
         uses: actions/deploy-pages@v4
+
+  registro:
+    needs: actualizar
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Registrar la primera publicación correcta de cada mes
+        env:
+          RESUMEN: ${{ needs.actualizar.outputs.resumen }}
+        run: |
+          set -euo pipefail
+          test -n "$RESUMEN"
+          archivo=registro-business-central.txt
+          if grep -q "^${RESUMEN:0:7}-" "$archivo" 2>/dev/null; then
+            echo "Este mes ya tiene registro."
+            exit 0
+          fi
+          printf '%s\n' "$RESUMEN" >> "$archivo"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$archivo"
+          git commit -m "Registrar publicación de Business Central de ${RESUMEN:0:7}"
+          git push origin HEAD:main
